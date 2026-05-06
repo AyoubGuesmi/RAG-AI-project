@@ -8,62 +8,116 @@ from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_classic.chains.question_answering import load_qa_chain
 from langchain_classic.prompts import PromptTemplate
 import os
+import json
+from dotenv import load_dotenv
 from htmlTemplates import css, bot_template, user_template
 
-st.set_page_config(page_title="AI Travel Assistant", page_icon="🤖", layout="wide")
+load_dotenv()
+
+st.set_page_config(page_title="Assistant d'Analyse de Documents", page_icon="🤖", layout="wide")
 st.write(css, unsafe_allow_html=True)
 
 if "chat_history" not in st.session_state:
     st.session_state.chat_history = []
+if "processed_docs" not in st.session_state:
+    st.session_state.processed_docs = {}
+
+def load_persistent_data():
+    if not os.path.exists(".processed_data"):
+        os.makedirs(".processed_data")
+    
+    # Load files from disk into session state
+    files = os.listdir(".processed_data")
+    for f in files:
+        if f.endswith(".txt"):
+            doc_name = f[:-4] # Remove .txt
+            if doc_name not in st.session_state.processed_docs:
+                with open(os.path.join(".processed_data", f), "r", encoding="utf-8") as file:
+                    st.session_state.processed_docs[doc_name] = file.read()
+
+# Load at startup
+load_persistent_data()
 
 with st.sidebar:
     st.title("Settings")
-    api_key = st.text_input("Enter your Google API Key:", type="password", key="api_key_input")
-    if api_key:
-        os.environ["GOOGLE_API_KEY"] = api_key
+    # Load API Key from .env or user input
+    api_key = os.getenv("GOOGLE_API_KEY", "")
+    
+    if not api_key:
+        api_key = st.text_input("Enter your Google API Key:", type="password", key="api_key_input")
+        if api_key:
+            os.environ["GOOGLE_API_KEY"] = api_key
+    else:
+        st.success("Clé API chargée depuis le fichier .env")
 
 
 def get_pdf_text(pdf_docs):
-    text = ""
+    new_docs = {}
     for pdf in pdf_docs:
         pdf_reader = PdfReader(pdf)
+        text = ""
         for page in pdf_reader.pages:
             text += page.extract_text()
-    return text
+        new_docs[pdf.name] = text
+    return new_docs
 
-def get_text_chunks(text):
+def get_text_chunks(text, filename):
     text_splitter = RecursiveCharacterTextSplitter(chunk_size=10000, chunk_overlap=1000)
     chunks = text_splitter.split_text(text)
+    # Return list of strings, metadata will be added in get_vector_store
     return chunks
 
-def get_vector_store(text_chunks, api_key):
+def get_vector_store(api_key):
+    all_chunks = []
+    all_metadatas = []
+    
+    for filename, text in st.session_state.processed_docs.items():
+        chunks = get_text_chunks(text, filename)
+        all_chunks.extend(chunks)
+        all_metadatas.extend([{"source": filename}] * len(chunks))
+    
+    if not all_chunks:
+        if os.path.exists(".faiss_index"):
+            # Clean up if no docs left
+            import shutil
+            shutil.rmtree(".faiss_index", ignore_errors=True)
+        return
+
     embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001", google_api_key=api_key)
-    vector_store = FAISS.from_texts(text_chunks, embedding=embeddings)
-    vector_store.save_local("faiss_index")
+    vector_store = FAISS.from_texts(all_chunks, embedding=embeddings, metadatas=all_metadatas)
+    vector_store.save_local(".faiss_index")
 
 def get_conversational_chain():
     prompt_template = """
-    Answer the question as detailed as possible from the provided context, make sure to provide all the details, if the answer is not in
-    provided context just say, "answer is not available in the context", don't provide the wrong answer\n\n
-    Context:\n {context}?\n
+    Répondez à la question aussi précisément que possible à partir du contexte fourni. Assurez-vous de donner tous les détails.
+    Si la réponse n'est pas dans le contexte fourni, dites simplement "La réponse n'est pas disponible dans le contexte",
+    ne donnez pas de fausse réponse.\n\n
+    Contexte:\n {context}?\n
     Question: \n{question}\n
 
-    Answer:
+    Réponse:
     """
     model = ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0.3, google_api_key=api_key)
     prompt = PromptTemplate(template=prompt_template, input_variables=["context", "question"])
     chain = load_qa_chain(model, chain_type="stuff", prompt=prompt)
     return chain
 
-def user_input(user_question, api_key):
+def user_input(user_question, api_key, focus_docs):
     embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001", google_api_key=api_key)
     
-    if not os.path.exists("faiss_index"):
-        st.error("Please upload and process PDF files first!")
+    if not os.path.exists(".faiss_index"):
+        st.session_state.chat_history.append({"role": "user", "content": user_question})
+        st.session_state.chat_history.append({"role": "bot", "content": "Ma base de connaissances est actuellement vide. Veuillez télécharger des documents PDF dans la barre latérale et cliquer sur 'Traiter les documents' pour que je puisse vous aider !"})
         return
 
-    new_db = FAISS.load_local("faiss_index", embeddings, allow_dangerous_deserialization=True)
-    docs = new_db.similarity_search(user_question)
+    new_db = FAISS.load_local(".faiss_index", embeddings, allow_dangerous_deserialization=True)
+    
+    # Appliquer le filtre si focus_docs est spécifié et n'est pas "Tous les documents"
+    if focus_docs and "Tous les documents" not in focus_docs:
+        docs = new_db.similarity_search(user_question, k=4, filter={"source": focus_docs})
+    else:
+        docs = new_db.similarity_search(user_question, k=4)
+        
     chain = get_conversational_chain()
     response = chain({"input_documents": docs, "question": user_question}, return_only_outputs=True)
     
@@ -72,7 +126,7 @@ def user_input(user_question, api_key):
     st.session_state.chat_history.append({"role": "bot", "content": response["output_text"]})
 
 def main():
-    st.header("AI Travel Agency Chatbot 🤖")
+    st.header("Analyseur de Documents IA 🤖")
     st.markdown("---")
 
     # Display Chat History
@@ -82,30 +136,62 @@ def main():
         else:
             st.write(bot_template.replace("{{MSG}}", message["content"]), unsafe_allow_html=True)
 
-    user_question = st.chat_input("Ask a question about your travel documents...")
+    # Focus Filtering
+    focus_docs = []
+    if st.session_state.processed_docs:
+        st.markdown("---")
+        st.subheader("Recherche Ciblée")
+        options = ["Tous les documents"] + list(st.session_state.processed_docs.keys())
+        focus_docs = st.multiselect("Concentrer la conversation sur :", options, default="Tous les documents")
+
+    user_question = st.chat_input("Posez une question sur vos documents...")
     
     if user_question:
         if api_key:
-            user_input(user_question, api_key)
+            user_input(user_question, api_key, focus_docs)
             st.rerun()
         else:
-            st.warning("Please enter your Google API Key in the sidebar to start chatting!")
+            st.warning("Veuillez entrer votre clé API Google dans la barre latérale pour commencer à discuter !")
 
     with st.sidebar:
         st.markdown("---")
-        st.title("Knowledge Base")
-        pdf_docs = st.file_uploader("Upload Travel Guides or Itineraries (PDF)", accept_multiple_files=True, key="pdf_uploader")
-        if st.button("Process Documents", key="process_button"):
+        st.title("Base de Connaissances")
+        
+        # Document Manager
+        if st.session_state.processed_docs:
+            st.write("Documents actuels :")
+            for doc_name in list(st.session_state.processed_docs.keys()):
+                col1, col2 = st.columns([0.8, 0.2])
+                col1.text(f"📄 {doc_name[:20]}...")
+                if col2.button("🗑️", key=f"del_{doc_name}"):
+                    # Remove from disk
+                    file_path = os.path.join(".processed_data", f"{doc_name}.txt")
+                    if os.path.exists(file_path):
+                        os.remove(file_path)
+                    # Remove from state
+                    del st.session_state.processed_docs[doc_name]
+                    get_vector_store(api_key)
+                    st.rerun()
+            st.markdown("---")
+
+        pdf_docs = st.file_uploader("Téléchargez vos fichiers PDF", accept_multiple_files=True, key="pdf_uploader")
+        if st.button("Traiter les documents", key="process_button"):
             if not api_key:
-                st.warning("Please enter your API Key first!")
+                st.warning("Veuillez d'abord entrer votre clé API !")
             elif not pdf_docs:
-                st.warning("Please upload at least one PDF file!")
+                st.warning("Veuillez télécharger au moins un fichier PDF !")
             else:
-                with st.spinner("Analyzing documents..."):
-                    raw_text = get_pdf_text(pdf_docs)
-                    text_chunks = get_text_chunks(raw_text)
-                    get_vector_store(text_chunks, api_key)
-                    st.success("Knowledge base updated!")
+                with st.spinner("Analyse des documents..."):
+                    new_docs_text = get_pdf_text(pdf_docs)
+                    # Save to disk for persistence
+                    for name, text in new_docs_text.items():
+                        with open(os.path.join(".processed_data", f"{name}.txt"), "w", encoding="utf-8") as f:
+                            f.write(text)
+                    
+                    st.session_state.processed_docs.update(new_docs_text)
+                    get_vector_store(api_key)
+                    st.success("Base de connaissances mise à jour !")
+                    st.rerun()
 
 if __name__ == "__main__":
     main()

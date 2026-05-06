@@ -1,2 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+env/
+venv/
+ENV/
+
+# Project Specific
 .env
-.venv
+.faiss_index/
+.processed_data/
+
+# OS
+.DS_Store
+Thumbs.db
