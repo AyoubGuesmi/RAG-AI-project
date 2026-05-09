@@ -11,6 +11,7 @@ ENV/
 .env
 .faiss_index/
 .processed_data/
+.output/
 
 # OS
 .DS_Store

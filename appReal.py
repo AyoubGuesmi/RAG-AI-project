@@ -7,6 +7,8 @@ from langchain_classic.vectorstores import FAISS
 from langchain_google_genai import ChatGoogleGenerativeAI
 from langchain_classic.chains.question_answering import load_qa_chain
 from langchain_classic.prompts import PromptTemplate
+from langchain_core.tools import tool
+from tools import save_summary, generate_quiz
 import os
 import json
 from dotenv import load_dotenv
@@ -102,6 +104,19 @@ def get_conversational_chain():
     chain = load_qa_chain(model, chain_type="stuff", prompt=prompt)
     return chain
 
+# --- Définition des Outils (Tools) ---
+
+@tool
+def tool_save_summary(content: str, filename: str):
+    """Génère un fichier texte (.txt) contenant un résumé ou tout autre contenu textuel."""
+    return save_summary(content, filename)
+
+@tool
+def tool_generate_quiz(quiz_json: str, filename: str):
+    """Génère un fichier HTML interactif contenant un quiz. 
+    Le format JSON attendu est une liste d'objets : [{'question': '...', 'options': ['...', '...'], 'correct_answer': 0}]"""
+    return generate_quiz(quiz_json, filename)
+
 def user_input(user_question, api_key, focus_docs):
     embeddings = GoogleGenerativeAIEmbeddings(model="models/gemini-embedding-001", google_api_key=api_key)
     
@@ -112,18 +127,58 @@ def user_input(user_question, api_key, focus_docs):
 
     new_db = FAISS.load_local(".faiss_index", embeddings, allow_dangerous_deserialization=True)
     
-    # Appliquer le filtre si focus_docs est spécifié et n'est pas "Tous les documents"
+    # Récupération du contexte via RAG
     if focus_docs and "Tous les documents" not in focus_docs:
         docs = new_db.similarity_search(user_question, k=4, filter={"source": focus_docs})
     else:
         docs = new_db.similarity_search(user_question, k=4)
-        
-    chain = get_conversational_chain()
-    response = chain({"input_documents": docs, "question": user_question}, return_only_outputs=True)
     
-    # Update chat history
+    context = "\n\n".join([doc.page_content for doc in docs])
+    
+    # Configuration du modèle avec outils
+    model = ChatGoogleGenerativeAI(model="gemini-2.5-flash", temperature=0.3, google_api_key=api_key)
+    tools = [tool_save_summary, tool_generate_quiz]
+    model_with_tools = model.bind_tools(tools)
+    
+    # Construction du prompt système
+    system_prompt = f"""
+    Vous êtes un assistant intelligent spécialisé dans l'analyse de documents.
+    Voici le contexte extrait des documents :
+    {context}
+    
+    Instructions :
+    1. Répondez aux questions en utilisant UNIQUEMENT le contexte fourni.
+    2. Si l'utilisateur demande un RÉSUMÉ dans un fichier, utilisez l'outil `tool_save_summary`.
+    3. Si l'utilisateur demande un QUIZ, utilisez l'outil `tool_generate_quiz`.
+    4. Répondez toujours en Français.
+    """
+    
+    messages = [
+        ("system", system_prompt),
+        ("user", user_question)
+    ]
+    
+    response = model_with_tools.invoke(messages)
+    
+    # Gestion de la réponse (Texte ou Tool Call)
+    final_text = ""
+    if response.tool_calls:
+        for tool_call in response.tool_calls:
+            if tool_call["name"] == "tool_save_summary":
+                result = tool_save_summary.invoke(tool_call["args"])
+                final_text += f"\n✅ {result}"
+            elif tool_call["name"] == "tool_generate_quiz":
+                result = tool_generate_quiz.invoke(tool_call["args"])
+                final_text += f"\n✅ {result}"
+    else:
+        if isinstance(response.content, list):
+            final_text = "".join([part.get("text", "") if isinstance(part, dict) else str(part) for part in response.content])
+        else:
+            final_text = response.content
+    
+    # Mise à jour de l'historique
     st.session_state.chat_history.append({"role": "user", "content": user_question})
-    st.session_state.chat_history.append({"role": "bot", "content": response["output_text"]})
+    st.session_state.chat_history.append({"role": "bot", "content": final_text})
 
 def main():
     st.header("Analyseur de Documents IA 🤖")
