@@ -108,7 +108,7 @@ def get_conversational_chain():
 
 @tool
 def tool_save_summary(content: str, filename: str):
-    """Génère un fichier texte (.txt) contenant un résumé ou tout autre contenu textuel."""
+    """Génère un fichier PDF (.pdf) contenant un résumé ou tout autre contenu textuel."""
     return save_summary(content, filename)
 
 @tool
@@ -148,7 +148,7 @@ def user_input(user_question, api_key, focus_docs):
     
     Instructions :
     1. Répondez aux questions en utilisant UNIQUEMENT le contexte fourni.
-    2. Si l'utilisateur demande un RÉSUMÉ dans un fichier, utilisez l'outil `tool_save_summary`.
+    2. Si l'utilisateur demande un RÉSUMÉ dans un fichier, utilisez l'outil `tool_save_summary` pour générer un PDF.
     3. Si l'utilisateur demande un QUIZ, utilisez l'outil `tool_generate_quiz`.
     4. Répondez toujours en Français.
     """

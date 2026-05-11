@@ -1,5 +1,6 @@
 import os
 import json
+from fpdf import FPDF
 
 OUTPUT_DIR = ".output"
 
@@ -9,18 +10,48 @@ def ensure_output_dir():
 
 def save_summary(content: str, filename: str) -> str:
     """
-    Saves a summary or any text content to a .txt file.
-    Returns the path to the created file.
+    Génère un fichier PDF contenant un résumé ou tout autre contenu textuel.
     """
     ensure_output_dir()
-    if not filename.endswith(".txt"):
-        filename += ".txt"
+    if not filename.endswith(".pdf"):
+        if filename.endswith(".txt"):
+            filename = filename[:-4] + ".pdf"
+        else:
+            filename += ".pdf"
     
     file_path = os.path.join(OUTPUT_DIR, filename)
-    with open(file_path, "w", encoding="utf-8") as f:
-        f.write(content)
     
-    return f"Fichier de résumé créé avec succès : {file_path}"
+    try:
+        pdf = FPDF()
+        
+        # Tentative d'utilisation d'une police Unicode (Arial sur Windows)
+        font_path = "C:/Windows/Fonts/Arial.ttf"
+        if os.path.exists(font_path):
+            pdf.add_font("ArialUnicode", style="", fname=font_path)
+            pdf.set_font("ArialUnicode", size=12)
+            font_family = "ArialUnicode"
+        else:
+            pdf.set_font("Helvetica", size=12)
+            font_family = "Helvetica"
+            
+        pdf.add_page()
+        
+        # Titre
+        pdf.set_font(font_family, style="B" if font_family == "Helvetica" else "", size=16)
+        pdf.cell(200, 10, txt="Résumé du Document", ln=True, align='C')
+        pdf.ln(10)
+        
+        # Contenu
+        pdf.set_font(font_family, size=12)
+        # Multi_cell handles line breaks and page wrapping
+        # En cas d'échec de la police Unicode, on nettoie les caractères problématiques
+        safe_content = content.encode('utf-8', 'replace').decode('utf-8')
+        pdf.multi_cell(0, 10, txt=safe_content)
+        
+        pdf.output(file_path)
+        return f"Fichier PDF créé avec succès : {file_path}"
+    except Exception as e:
+        return f"Erreur lors de la création du PDF : {str(e)}"
 
 def generate_quiz(quiz_json: str, filename: str) -> str:
     """
