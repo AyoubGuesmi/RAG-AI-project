@@ -47,7 +47,7 @@ Il s'agit d'un système de **Génération Augmentée par Récupération (RAG)** 
 
 Démarrez le serveur Streamlit en lançant :
 ```powershell
-streamlit run appReal.py
+streamlit run app.py
 ```
 
 ## 📖 Comment l'utiliser
